@@ -4,32 +4,81 @@ const src = './images/matcha-hero.png';
 const dst = './images/matcha-transparent.png';
 
 const img = await Jimp.read(src);
-const { width, height } = img.bitmap;
+const { width, height, data } = img.bitmap;
 
-// The checker pattern uses two grey/white values alternating every ~16-24 pixels
-// Typical checker: #FFFFFF and #CCCCCC (or similar)
-// We detect these by: pixel is near-grey (R≈G≈B) AND falls on the checker pattern
-// Simpler: any pixel that is light grey or white in the non-drink areas is made transparent
+// Get pixel color at position
+const getPx = (x, y) => {
+  const idx = (y * width + x) << 2;
+  return [data[idx], data[idx + 1], data[idx + 2]];
+};
 
-// Strategy: flood-fill-ish from corners + detect grey checker pixels
-// Easier: threshold-based — if R,G,B are all close (grey) AND bright enough, make transparent
-
-img.scan(0, 0, width, height, function (x, y, idx) {
-  const r = this.bitmap.data[idx + 0];
-  const g = this.bitmap.data[idx + 1];
-  const b = this.bitmap.data[idx + 2];
-
-  // Detect grey/near-grey pixels (R≈G≈B, low saturation)
+// Detect checker color: greyish (low saturation) AND bright
+const isChecker = (r, g, b) => {
   const max = Math.max(r, g, b);
   const min = Math.min(r, g, b);
   const diff = max - min;
   const avg = (r + g + b) / 3;
+  return diff < 22 && avg > 175;
+};
 
-  // Checker pattern pixels: low saturation (diff<15) AND bright (avg > 180)
-  if (diff < 20 && avg > 170) {
-    this.bitmap.data[idx + 3] = 0; // fully transparent
+// Flood fill from edges — only transparent checker pixels connected to borders
+const visited = new Uint8Array(width * height);
+const stack = [];
+
+// Seed with all border pixels that are checker
+for (let x = 0; x < width; x++) {
+  stack.push([x, 0]);
+  stack.push([x, height - 1]);
+}
+for (let y = 0; y < height; y++) {
+  stack.push([0, y]);
+  stack.push([width - 1, y]);
+}
+
+while (stack.length) {
+  const [x, y] = stack.pop();
+  if (x < 0 || y < 0 || x >= width || y >= height) continue;
+  const i = y * width + x;
+  if (visited[i]) continue;
+  visited[i] = 1;
+
+  const [r, g, b] = getPx(x, y);
+  if (!isChecker(r, g, b)) continue;
+
+  // Make transparent
+  const idx = i << 2;
+  data[idx + 3] = 0;
+
+  // Push neighbors
+  stack.push([x + 1, y]);
+  stack.push([x - 1, y]);
+  stack.push([x, y + 1]);
+  stack.push([x, y - 1]);
+}
+
+// Anti-alias edge cleanup: for any remaining pixels near transparent ones, reduce alpha if they're light-grey
+for (let y = 1; y < height - 1; y++) {
+  for (let x = 1; x < width - 1; x++) {
+    const idx = (y * width + x) << 2;
+    if (data[idx + 3] === 0) continue;
+    const [r, g, b] = [data[idx], data[idx + 1], data[idx + 2]];
+    if (!isChecker(r, g, b)) continue;
+
+    // Check if any neighbor is transparent
+    const neighbors = [
+      ((y - 1) * width + x) << 2,
+      ((y + 1) * width + x) << 2,
+      (y * width + (x - 1)) << 2,
+      (y * width + (x + 1)) << 2,
+    ];
+    for (const n of neighbors) {
+      if (data[n + 3] === 0) {
+        data[idx + 3] = 0;
+        break;
+      }
+    }
   }
-});
+}
 
 await img.write(dst);
-console.log(`Saved transparent PNG: ${dst}`);
+console.log(`Saved: ${dst}`);
